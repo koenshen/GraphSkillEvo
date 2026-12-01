@@ -8,7 +8,9 @@ import time
 from dataclasses import asdict
 
 from graphskillevo.config import EvolutionConfig
+from graphskillevo.early_stop import DevHistory
 from graphskillevo.evaluation import SkillEvaluator
+from graphskillevo.generation_stop import GenerationStopState, observe_generation
 from graphskillevo.graph_skill import assert_graph_skill
 from graphskillevo.operators import EvolutionOperators, GraphSkillGenerationError
 from graphskillevo.selection import (
@@ -62,6 +64,9 @@ class EvolutionarySkillTrainer:
         self.operators = operators
         self.history: list[dict] = []
         self.validation_cache: dict[str, dict] = {}
+        self.dev_history = DevHistory()
+        self.full_dev_scores: dict[str, dict[str, int]] = {}
+        self.rejected_bounds: dict[str, dict] = {}
         self.assert_graph_skill_failure_count = 0
 
     def train(self) -> dict:
@@ -106,6 +111,11 @@ class EvolutionarySkillTrainer:
         write_text(os.path.join(out_root, "best_skill.md"), best.content)
         self._save_runtime_state(generation=0, population=population, best=best)
 
+        stop_state = GenerationStopState()
+        stopped_at = None
+        if evolution.selection_early_stop:
+            self._seed_dev_history(population)
+
         for generation in range(1, evolution.generations + 1):
             gen_t0 = time.time()
             print(f"\n  [GENERATION {generation}/{evolution.generations}]")
@@ -128,16 +138,29 @@ class EvolutionarySkillTrainer:
                 int(record.get("assert_graph_skill_failure_count", 0) or 0)
                 for record in operator_records
             )
-            self._evaluate_population(
-                evaluator,
-                offspring,
-                generation=generation,
-                evaluate_train=False,
-                evaluate_validation=True,
-            )
+            generation_stop = None
+            if evolution.selection_early_stop:
+                observations, screenings = self._screen_offspring(evaluator, population, offspring, generation)
+                eligible = [child for child in offspring if child.val_hard is not None]
+                if evolution.train_early_stop:
+                    generation_stop = observe_generation(
+                        stop_state, generation=generation, total_generations=evolution.generations,
+                        rho=evolution.train_early_stop_rho, champion_scores=self.full_dev_scores[best.hash],
+                        candidates=observations,
+                    )
+                    generation_stop["incoming_champion"] = best.id
+            else:
+                self._evaluate_population(
+                    evaluator,
+                    offspring,
+                    generation=generation,
+                    evaluate_train=False,
+                    evaluate_validation=True,
+                )
+                eligible = offspring
             next_population = select_survivors(
                 population,
-                offspring,
+                eligible,
                 population_size=evolution.population_size,
             )
             next_population = sorted(
@@ -160,6 +183,10 @@ class EvolutionarySkillTrainer:
                 "best": best.to_record(),
                 "wall_time_s": round(time.time() - gen_t0, 1),
             }
+            if evolution.selection_early_stop:
+                population_record["validation_screening"] = screenings
+            if generation_stop is not None:
+                population_record["train_early_stop"] = generation_stop
             gen_dir = os.path.join(out_root, "generations", f"generation_{generation:04d}")
             write_json(os.path.join(gen_dir, "generation_record.json"), population_record)
             self.history.append(population_record)
@@ -176,6 +203,14 @@ class EvolutionarySkillTrainer:
                 f"val_hard={best_val}"
             )
 
+            if generation_stop is not None:
+                print(f"    [train stop] max_z={generation_stop['max_z']:.3f} cusum={stop_state.cusum:.3f}"
+                      f" flat={stop_state.flat_generations} earliest={generation_stop['threshold_generation']}")
+                if generation_stop["stop"]:
+                    stopped_at = generation
+                    print(f"    [train stop] stopping after completed generation {generation}")
+                    break
+
         summary = {
             "out_root": out_root,
             "population_size": evolution.population_size,
@@ -185,6 +220,14 @@ class EvolutionarySkillTrainer:
             "assert_graph_skill_failure_count": self.assert_graph_skill_failure_count,
             "tokens": _get_token_summary(),
         }
+        if evolution.selection_early_stop:
+            summary.update(completed_generations=len(self.history), stopped_at=stopped_at)
+            summary["dev_screening"] = {
+                "batch_size": evolution.selection_early_stop_batch,
+                "new_offspring_dev_items": sum(
+                    record["new_dev_items"] for gen in self.history for record in gen["validation_screening"]
+                ),
+            }
         write_json(os.path.join(out_root, "summary.json"), summary)
         return summary
 
@@ -319,6 +362,86 @@ class EvolutionarySkillTrainer:
                 f" val_hard={val_score}"
                 + (" cached_val=true" if cached_record is not None else "")
             )
+
+    def _load_complete_rows(self, individual: SkillIndividual) -> list[dict]:
+        record = self.validation_cache[self._validation_cache_key(individual)]
+        with open(os.path.join(record["out_dir"], "results.jsonl"), encoding="utf-8") as stream:
+            rows = [json.loads(line) for line in stream if line.strip()]
+        scores = {str(row["id"]): row["hard"] for row in rows}
+        if (not rows or len(rows) != record["n"] or len(scores) != len(rows)
+                or any(score not in (0, 1) for score in scores.values())
+                or sum(scores.values()) != round(record["hard"] * len(rows))):
+            raise ValueError(f"Invalid complete dev sheet for {individual.id}")
+        if self.dev_history.counts and self.dev_history.counts.keys() != scores.keys():
+            raise ValueError(f"Different dev IDs for {individual.id}")
+        self.full_dev_scores[individual.hash] = scores
+        return rows
+
+    def _seed_dev_history(self, parents: list[SkillIndividual]) -> None:
+        for parent in parents:
+            if parent.hash not in self.full_dev_scores:
+                self.dev_history.observe(self._load_complete_rows(parent))
+
+    def _screen_offspring(self, evaluator, parents, offspring, generation):
+        # All parents and all earlier paid, completed child sheets precede this child on an EM tie.
+        confirmed_counts = [sum(self.full_dev_scores[parent.hash].values()) for parent in parents]
+        n_total = len(self.dev_history.counts)
+        decisions, observations = [], []
+        for child in offspring:
+            cutoff = sorted(confirmed_counts, reverse=True)[len(parents) - 1]
+            folder = os.path.join(self.cfg["out_root"], "generations", f"generation_{generation:04d}",
+                                  "evaluations", child.id)
+            key = self._validation_cache_key(child)
+            cached = self.validation_cache.get(key)
+            if cached is None:
+                certificate = self.rejected_bounds.get(key)
+                if certificate is not None and certificate["upper_count"] <= cutoff:
+                    cached = certificate
+            before = _get_token_summary()
+            if cached is None:
+                result = evaluator.evaluate_screened(
+                    child.content, cutoff_count=cutoff, history=self.dev_history,
+                    out_dir=os.path.join(folder, "eval_val"), batch_size=self.evolution_cfg.selection_early_stop_batch,
+                )
+                if result.n_total != n_total:
+                    raise ValueError("Dev size changed during screening")
+                self.dev_history.observe(result.rows)
+                scores = {str(row["id"]): row["hard"] for row in result.rows}
+                record = dict(result.to_record(), hash=child.hash, skill_len=len(child.content), split="valid_seen")
+                if result.complete:
+                    self.validation_cache[key] = record
+                    self.full_dev_scores[child.hash] = scores
+                    self._save_validation_cache()
+                else:
+                    self.rejected_bounds[key] = record
+            else:
+                scores = None
+                record = dict(cached)
+
+            complete = record.get("complete", True)
+            if complete:
+                self._assign_validation_record(child, record)
+                if child.hash not in self.full_dev_scores:
+                    self._load_complete_rows(child)
+                confirmed_counts.append(sum(self.full_dev_scores[child.hash].values()))
+                child.rank_score = child.survivor_score = child.val_hard
+            else:
+                child.val_eval_dir = record["out_dir"]
+            after = _get_token_summary()
+            child.token_cumulative_run = after
+            decision = {
+                "id": child.id, "complete": complete, "cached": cached is not None,
+                "cutoff_count": cutoff, "upper_count": record.get("upper_count", round(child.val_hard * n_total) if complete else None),
+                "n_observed": record["n"], "n_total": n_total,
+                "new_dev_items": record["n"] if scores is not None else 0,
+                "tokens": token_delta(before, after),
+            }
+            write_json(os.path.join(folder, "val_score.json"), {**record, **decision, "token_cumulative_run": after})
+            decisions.append(decision)
+            observations.append((child.id, scores))
+            print(f"    [dev screen] {child.id}: observed={record['n']}/{n_total} cutoff={cutoff}"
+                  f" upper={decision['upper_count']} complete={complete} cached={cached is not None}")
+        return observations, decisions
 
     def _validation_cache_path(self) -> str:
         return os.path.join(self.cfg["out_root"], "evaluation_cache.json")

@@ -1,11 +1,16 @@
 """Benchmark evaluation helpers for graphskillevo."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
+
+from graphskillevo.early_stop import DevHistory, ScreenedValidation
+from graphskillevo.utils import write_json
 
 
 @dataclass(slots=True)
@@ -434,6 +439,71 @@ class SkillEvaluator:
         )
         actual_n = len(env) if hasattr(env, "__len__") else env_num
         return env, actual_n, _items_from_env(env)
+
+    def evaluate_screened(
+        self,
+        skill_content: str,
+        *,
+        cutoff_count: int,
+        history: DevHistory,
+        out_dir: str,
+        batch_size: int = 4,
+    ) -> ScreenedValidation:
+        """Check fresh candidates in native slot order against an already measured top-four floor."""
+        items, n_total, _ = self._build_eval_env("valid_seen", 0, self.seed)
+        if not isinstance(items, list) or not items or len(items) != n_total:
+            raise ValueError("Screening requires a nonempty, complete list of dev items")
+        keys = [str(item["id"]) for item in items]
+        current_ids = set(keys)
+        if len(current_ids) != n_total:
+            raise ValueError("Screening requires unique dev item IDs")
+        if history.counts.keys() - current_ids:
+            raise ValueError("Dev item IDs changed since the previous evaluation")
+        if batch_size < 1 or not 0 <= cutoff_count <= n_total:
+            raise ValueError("Invalid dev screening batch size or survivor threshold")
+        ordered = history.order(items)
+        root = Path(out_dir)
+        root.mkdir(parents=True, exist_ok=True)
+        # Each native rollout may reuse existing answers in its own directory.
+        # Freeze the mapping from batch positions to tasks and the proposed skill first.
+        inputs = {
+            "skill_sha256": hashlib.sha256(skill_content.encode()).hexdigest(),
+            "dev_sha256": hashlib.sha256(json.dumps(items, sort_keys=True).encode()).hexdigest(),
+            "order": [str(item["id"]) for item in ordered],
+            "batch_size": batch_size, "cutoff_count": cutoff_count,
+        }
+        manifest = root / "screen_inputs.json"
+        if manifest.exists():
+            if json.loads(manifest.read_text()) != inputs:
+                raise ValueError(f"Screening inputs have changed in {root}")
+        else:
+            write_json(str(manifest), inputs)
+
+        screen = ScreenedValidation([], n_total, cutoff_count, 0, str(root))
+        batches = []
+        for offset in range(0, n_total, batch_size):
+            batch = ordered[offset:offset + batch_size]
+            path = root / "batches" / f"{offset // batch_size + 1:04d}"
+            rows = self.adapter.rollout(batch, skill_content, str(path), use_eval_feedback=False)
+            screen.add_batch(batch, rows)
+            batches.append({
+                "n_observed": screen.n_observed, "correct_count": screen.correct_count,
+                "upper_count": screen.upper_count,
+            })
+            if screen.upper_count <= cutoff_count:
+                break
+
+        if screen.complete:
+            by_id = {str(row["id"]): row for row in screen.rows}
+            _, screen.soft = compute_score([by_id[key] for key in keys])
+
+        tmp = root / "results.jsonl.tmp"
+        with tmp.open("w", encoding="utf-8") as stream:
+            for row in screen.rows:
+                stream.write(json.dumps(row, ensure_ascii=False) + "\n")
+        tmp.replace(root / "results.jsonl")
+        write_json(str(root / "screen.json"), {**screen.to_record(), "batches": batches})
+        return screen
 
     def evaluate(
         self,

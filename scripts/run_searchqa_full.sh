@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
-# Train the original population on the fixed SearchQA split, then test the seed and winner.
+# Train on the fixed SearchQA split, then test the seed and winner.
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
+
+mode=${1-full}
+case "$mode" in
+    full|mild|rho075|rho050) ;;
+    *) echo "Usage: $0 [full|mild|rho075|rho050]" >&2; exit 2 ;;
+esac
+if (( $# > 1 )); then
+    echo "Usage: $0 [full|mild|rho075|rho050]" >&2
+    exit 2
+fi
 
 : "${OPENAI_COMPATIBLE_API_KEY:?Set OPENAI_COMPATIBLE_API_KEY}"
 : "${OPENAI_COMPATIBLE_BASE_URL:?Set OPENAI_COMPATIBLE_BASE_URL}"
@@ -40,6 +50,9 @@ done
 runs=${SEARCHQA_RUNS_ROOT:-"$HOME/searchqa-original-runs"}
 model_slug=${OPENAI_COMPATIBLE_MODEL//\//-}
 out="$runs/graphskillevo_${model_slug}_$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)"
+if [[ $mode != full ]]; then
+    out="${out}_${mode}"
+fi
 mkdir -p "$runs"
 mkdir "$out"
 git rev-parse HEAD > "$out/code_revision.txt"
@@ -49,9 +62,17 @@ common=(--config configs/searchqa/default.yaml
         --target_model "$OPENAI_COMPATIBLE_MODEL" --optimizer_model "$OPENAI_COMPATIBLE_MODEL")
 options=("env.split_dir=$split" "env.workers=$SKILLOPT_WORKERS"
          "env.max_completion_tokens=$TARGET_OPENAI_COMPATIBLE_MAX_TOKENS")
+train_options=("${options[@]}")
+if [[ $mode != full ]]; then
+    train_options+=(graphskillevo.selection_early_stop=true graphskillevo.selection_early_stop_batch=4)
+fi
+case "$mode" in
+    rho075) train_options+=(graphskillevo.train_early_stop=true graphskillevo.train_early_stop_rho=0.75) ;;
+    rho050) train_options+=(graphskillevo.train_early_stop=true graphskillevo.train_early_stop_rho=0.5) ;;
+esac
 
 "$py" -m graphskillevo.run "${common[@]}" --out_root "$out" \
-    --operator_max_completion_tokens "$OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS" --cfg-options "${options[@]}"
+    --operator_max_completion_tokens "$OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS" --cfg-options "${train_options[@]}"
 "$py" scripts/eval_only.py "${common[@]}" --split valid_unseen \
     --skill graphskillevo/initial_skills/searchqa/init_skill.md --out_root "$out/test_eval_baseline" --cfg-options "${options[@]}"
 "$py" scripts/eval_only.py "${common[@]}" --split valid_unseen \

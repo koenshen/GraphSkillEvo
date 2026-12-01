@@ -52,6 +52,10 @@ graphskillevo:
   generations: 5
   train_eval_num: 15
   reflection_failure_k: 5
+  selection_early_stop: false
+  selection_early_stop_batch: 4
+  train_early_stop: false
+  train_early_stop_rho: 0.75
 
 env:
   name: ""

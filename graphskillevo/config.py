@@ -21,6 +21,10 @@ class EvolutionConfig:
     operator_reasoning_effort: str = "medium"
     initial_include_base_skill: bool = True
     graph_retry_attempts: int = 3
+    selection_early_stop: bool = False
+    selection_early_stop_batch: int = 4
+    train_early_stop: bool = False
+    train_early_stop_rho: float = 0.75
 
 
 _OPENAI_DEFAULT_MODEL_SENTINELS = {"gpt-5.4", "gpt-5.5"}
@@ -218,6 +222,16 @@ def _parse_evolution_config(raw: dict) -> EvolutionConfig:
     evolution.operator_max_completion_tokens = int(evolution.operator_max_completion_tokens)
     evolution.initial_include_base_skill = _as_bool(evolution.initial_include_base_skill)
     evolution.graph_retry_attempts = int(evolution.graph_retry_attempts)
+    evolution.selection_early_stop = _as_bool(evolution.selection_early_stop)
+    evolution.selection_early_stop_batch = int(evolution.selection_early_stop_batch)
+    evolution.train_early_stop = _as_bool(evolution.train_early_stop)
+    evolution.train_early_stop_rho = float(evolution.train_early_stop_rho)
+    if evolution.selection_early_stop_batch < 1:
+        raise ValueError("selection_early_stop_batch must be positive")
+    if not 0 <= evolution.train_early_stop_rho <= 1:
+        raise ValueError("train_early_stop_rho must be in [0, 1]")
+    if evolution.train_early_stop and not evolution.selection_early_stop:
+        raise ValueError("train_early_stop requires selection_early_stop")
     if evolution.population_size <= 0:
         raise ValueError(f"population_size must be positive, got {evolution.population_size}")
     if evolution.generations < 0:
@@ -287,6 +301,8 @@ def load_graphskillevo_config(
         if flat.get(new_key) in (None, "") and flat.get(old_key) not in (None, ""):
             flat[new_key] = flat[old_key]
 
+    if evolution.selection_early_stop and flat.get("env") != "searchqa":
+        raise ValueError("selection_early_stop currently supports SearchQA only")
     _finalize_backend_defaults(flat, explicit_backend=explicit_backend)
     flat.setdefault("seed", 42)
     flat.setdefault("optimizer_model", default_model_for_backend(flat.get("optimizer_backend")))

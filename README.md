@@ -206,6 +206,37 @@ The launcher uses the repository's `.venv/bin/python` if present, otherwise
 `python` from the active environment. Set `PYTHON_BIN`, `SEARCHQA_SPLIT_DIR`, or
 `SEARCHQA_RUNS_ROOT` to override the interpreter, data directory, or results parent.
 
+## SearchQA early stopping
+
+From the repository root, use the fixed-data launcher and the same six environment
+variables as for the full run. Each command starts a fresh training run, followed
+by complete seed and winner evaluations on the 1,400 test items.
+
+| Command | Dev evaluation | Training budget |
+|---|---|---|
+| `bash scripts/run_searchqa_full.sh full` | Full dev | 5 generations |
+| `bash scripts/run_searchqa_full.sh mild` | Hardest first, 4 items per batch | 5 generations |
+| `bash scripts/run_searchqa_full.sh rho075` | Same as mild | Earliest stop after generation 4 |
+| `bash scripts/run_searchqa_full.sh rho050` | Same as mild | Earliest stop after generation 3 |
+
+The initial four skills receive full dev scores. For each new child, rank dev
+questions by the historical fraction answered correctly. After each batch,
+stop evaluating the child when its correct count plus all remaining questions
+cannot beat the fourth-place survivor. Parents take priority on ties, followed
+by children in their original order. Every survivor has full EM and F1 scores
+for parent selection in the next generation.
+
+With training early stopping, compare each child with the champion at the
+start of the generation on the questions observed for both. Its progress score
+is the net gain in correct answers divided by the square root of the number of
+changed verdicts (zero for no changes or a cache hit). At the end of the
+generation, accumulate `max(0, previous_cusum + max_child_progress - 0.5)`.
+Stop after this reaches zero for two consecutive generations, once at least
+`max(3, ceil(rho * planned_generations))` generations have completed.
+Training plus dev token usage is recorded in the root `summary.json`. Each
+test has a separate `eval_summary.json`. Early-stop directories append
+`_mild`, `_rho075`, or `_rho050` to the full run's model and timestamp naming.
+
 ## Citation
 
 If you use this code or the released skill artifacts, please cite the
