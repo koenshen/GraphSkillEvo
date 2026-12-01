@@ -180,6 +180,32 @@ ckpt/gpt-5.4-nano/
 |-- searchqa/best_skill.md
 |-- spreadsheetbench/best_skill.md
 ```
+## Fixed SearchQA baseline on the CPU server
+
+From the repository's Python environment, export the following six settings and run:
+
+```bash
+export OPENAI_COMPATIBLE_BASE_URL=https://tokenhub.sensetime.com/v1
+export OPENAI_COMPATIBLE_API_KEY='<your key>'
+export OPENAI_COMPATIBLE_MODEL='deepseek-v4.1-flash-1017/huoshan_L/sfc'
+export OPTIMIZER_OPENAI_COMPATIBLE_MAX_TOKENS=131072
+export TARGET_OPENAI_COMPATIBLE_MAX_TOKENS=131072
+export SKILLOPT_WORKERS=24
+bash scripts/run_searchqa_full.sh
+```
+
+The launcher reads the materialized 400/200/1,400 split at
+`/mnt/sdd3/xuancheng/code/github/SkillOpt/data/searchqa_split`. It preserves the
+SearchQA configuration's population of four and five generations. The two token
+limits control graph generation and question answering separately. Results go
+to a fresh `~/searchqa-original-runs/graphskillevo_<model>_<timestamp>` directory.
+Training and validation usage is in `summary.json`; the seed and dev winner each
+receive a full test evaluation with scores and usage in
+`test_eval_baseline/eval_summary.json` and `test_eval/eval_summary.json`.
+The launcher uses the repository's `.venv/bin/python` if present, otherwise
+`python` from the active environment. Set `PYTHON_BIN`, `SEARCHQA_SPLIT_DIR`, or
+`SEARCHQA_RUNS_ROOT` to override the interpreter, data directory, or results parent.
+
 ## Citation
 
 If you use this code or the released skill artifacts, please cite the

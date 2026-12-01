@@ -154,6 +154,7 @@ def main() -> None:
     from graphskillevo.model import (
         configure_azure_openai,
         configure_codex_exec,
+        get_token_summary,
         set_optimizer_backend,
         set_optimizer_deployment,
         set_reasoning_effort,
@@ -368,6 +369,7 @@ def main() -> None:
         "n_items": len(results),
         "hard": hard,
         "soft": soft,
+        "tokens": get_token_summary(),
     }
     with open(os.path.join(out_root, "eval_summary.json"), "w") as f:
         json.dump(summary, f, indent=2, ensure_ascii=False)
