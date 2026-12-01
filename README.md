@@ -260,3 +260,28 @@ corresponding paper:
 - tmux socket `trivia-evo2-20261126_170926`, session `searchqa-full-graphskillevo-20261201_094441`.
 - The repository's own uv environment uses CPython 3.11.15, openai 3.24.0, and httpx 0.28.1. Install from the repository root with `uv venv --python 3.11.15 .venv` and `uv pip install --python .venv/bin/python -e . 'openai==3.24.0' 'httpx==0.28.1'`.
 - With the six settings documented above, the session runs `PYTHONUNBUFFERED=1 bash scripts/run_searchqa_full.sh`. Both roles use `deepseek-v4.1-flash-1017/huoshan_L/sfc`, output budgets of 131072, and 24 question workers. The launcher chooses a new model- and time-stamped directory on every run.
+
+## Fixed SearchQA early-stop runs, 2026-12-01 (Asia/Shanghai)
+
+All three CPU jobs launched at 12:19:29 from commit `5559654ac824eb75a7e3f3b2a8f9599e4cd24961` using this repository's uv environment. They use the original SearchQA 400/200/1,400 split, four initial individuals, four offspring per generation, a five-generation budget, 24 question workers, the same DeepSeek model for both roles, and output limits of 131072. New candidates are validated in batches of four. The 24-worker limit is per job. Each job runs the complete seed and best-skill tests after training.
+
+| Mode | tmux session (socket `trivia-evo2-20261126_170926`) | CPU output directory |
+|---|---|---|
+| `mild` | `searchqa-graph-mild-20261201_121929` | `/mnt/sdd3/xuancheng/searchqa-original-runs/graphskillevo_deepseek-v4.1-flash-1017-huoshan_L-sfc_20261201_121929_mild` |
+| `rho075` | `searchqa-graph-rho075-20261201_121929` | `/mnt/sdd3/xuancheng/searchqa-original-runs/graphskillevo_deepseek-v4.1-flash-1017-huoshan_L-sfc_20261201_121929_rho075` |
+| `rho050` | `searchqa-graph-rho050-20261201_121929` | `/mnt/sdd3/xuancheng/searchqa-original-runs/graphskillevo_deepseek-v4.1-flash-1017-huoshan_L-sfc_20261201_121929_rho050` |
+
+Reproduce from a CPU tmux server whose environment contains the six settings above. Fresh timestamps keep outputs separate.
+
+```bash
+cd /mnt/sdd3/xuancheng/code/github/GraphSkillEvo
+sock=trivia-evo2-20261126_170926
+stamp=$(TZ=Asia/Shanghai date +%Y%m%d_%H%M%S)
+for mode in mild rho075 rho050; do
+  name="searchqa-graph-$mode-$stamp"
+  tmux -L "$sock" new-session -d -s "$name" -c "$PWD" \
+    "tmux set-window-option -t $name:0 remain-on-exit on && export PYTHONUNBUFFERED=1 && exec bash scripts/run_searchqa_full.sh $mode"
+done
+```
+
+The training-plus-validation cost is in `summary.json` under `tokens._total`; `completed_generations` and `stopped_at` report the actual finish. Final test EM and F1 are `hard` and `soft` in `test_eval/eval_summary.json`, with the initial-skill comparison in `test_eval_baseline/eval_summary.json`. Partial validations and their upper bounds are archived in the per-child `val_score.json`; each paid screening also has its observed answers and batch trace in `eval_val/`.
