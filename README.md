@@ -222,3 +222,10 @@ corresponding paper:
       url={https://arxiv.org/abs/2609.21749}, 
 }
 ```
+
+## Fixed SearchQA run on 2026-12-01 (Asia/Shanghai)
+
+- Runtime commit `b6bc1fc`; CPU output `/mnt/sdd3/xuancheng/searchqa-original-runs/graphskillevo_deepseek-v4.1-flash-1017-huoshan_L-sfc_20261201_094441`.
+- tmux socket `trivia-evo2-20261126_170926`, session `searchqa-full-graphskillevo-20261201_094441`.
+- The repository's own uv environment uses CPython 3.11.15, openai 3.24.0, and httpx 0.28.1. Install from the repository root with `uv venv --python 3.11.15 .venv` and `uv pip install --python .venv/bin/python -e . 'openai==3.24.0' 'httpx==0.28.1'`.
+- With the six settings documented above, the session runs `PYTHONUNBUFFERED=1 bash scripts/run_searchqa_full.sh`. Both roles use `deepseek-v4.1-flash-1017/huoshan_L/sfc`, output budgets of 131072, and 24 question workers. The launcher chooses a new model- and time-stamped directory on every run.
